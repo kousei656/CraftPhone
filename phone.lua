@@ -83,6 +83,25 @@ local function writeFile(path, data)
   return true
 end
 
+-- Photos: rows of { text, front, back }; the text is moved by 80 so that it
+-- can be stored as normal letters
+local pictures, wantPictures = {}, {}
+local function putPicture(x, y, r)
+  win.setCursorPos(x, y)
+  win.blit(r[1]:gsub(".", function(c) return string.char(c:byte() + 80) end), r[2], r[3])
+end
+
+-- A photo brings its own 16 colours. nil = back to normal
+local currentPalette = nil
+local function usePalette(pal)
+  if pal == currentPalette then return end
+  currentPalette = pal
+  for i = 0, 15 do
+    local c = 2 ^ i
+    if pal then win.setPaletteColour(c, pal[i + 1]) else win.setPaletteColour(c, term.nativePaletteColour(c)) end
+  end
+end
+
 -- Drawing ------------------------------------------------------
 local function put(x, y, text, fg, bg)
   win.setCursorPos(x, y)
@@ -133,9 +152,18 @@ local function back()
 end
 
 local function drawApp(app)
-  win.setBackgroundColour(colours.black)
+  usePalette(app.palette)
+  win.setBackgroundColour(app.palette and colours.white or colours.black) -- white = darkest in a photo
   win.clear()
   buttons = {}
+  if app.full then -- the app draws the whole screen
+    app.draw(app)
+    if toast and os.clock() < toastUntil then
+      put(1, 1, (" " .. toast .. (" "):rep(W)):sub(1, W), app.palette and colours.white or colours.black,
+        app.palette and colours.black or colours.yellow)
+    end
+    return
+  end
   local bar = app.colour or colours.blue
   put(1, 1, (" "):rep(W), nil, bar)
   if #stack > 1 then
@@ -179,7 +207,8 @@ local function drawApp(app)
       for _, piece in ipairs(lines[y - top + 1 + app.scroll] or {}) do
         local x, text = piece[1], tostring(piece[2])
         text = text:sub(1, W - x + 1)
-        put(x, y, text, piece[3], piece[5])
+        if piece.picture then putPicture(x, y, piece.picture)
+        else put(x, y, text, piece[3], piece[5]) end
         if piece[4] then button(x, y, x + #text - 1, y, piece[4]) end
       end
     end
@@ -371,13 +400,54 @@ local function openMessages()
 end
 
 -- Crafted --------------------------------------------------------
+local function openPicture(post)
+  local pic = pictures[post.id]
+  if not pic then return end
+  open({
+    title = "Photo", full = true, palette = pic.pal,
+    draw = function()
+      local top = math.floor((H - 2 - #pic.rows) / 2) + 1
+      for y, r in ipairs(pic.rows) do putPicture(math.floor((W - #r[1]) / 2) + 1, top + y - 1, r) end
+      -- In a photo, white is the darkest and black the brightest colour
+      put(1, H, " < Back", colours.black, colours.white)
+      put(W - #post.from, H, post.from, colours.black, colours.white)
+      button(1, 1, W, H, back)
+    end,
+  })
+end
+
+local function fetchPictures()
+  for _ = 1, 2 do
+    local id = table.remove(wantPictures, 1)
+    if not id then return end
+    if not pictures[id] then
+      local reply = request({ cmd = "picture", post = id })
+      if reply.ok and type(reply.pic) == "table" then pictures[id] = reply.pic end
+    end
+  end
+  wantPictures = {}
+end
+
 local function postLines(lines, post, now, onLike, onComments)
   lines[#lines + 1] = {
     { 2, post.from, post.from == myName and colours.lime or colours.orange },
     { #post.from + 3, ago(now, post.at), colours.grey },
   }
-  for _, text in ipairs(wrap(post.text, W - 2)) do
-    lines[#lines + 1] = { { 2, text, colours.white, onComments } }
+  if post.pic then
+    local pic = pictures[post.id]
+    if pic then
+      for _, r in ipairs(pic.thumb) do
+        lines[#lines + 1] = { { 2, r[1], nil, function() openPicture(post) end, picture = r } }
+      end
+    else
+      lines[#lines + 1] = { { 2, "Loading photo...", colours.grey } }
+      wantPictures[#wantPictures + 1] = post.id
+    end
+  end
+  if post.text ~= "" then
+    for _, text in ipairs(wrap(post.text, W - 2)) do
+      lines[#lines + 1] = { { 2, text, colours.white, onComments } }
+    end
   end
   local likes = "\3 " .. post.likes .. " "
   lines[#lines + 1] = {
@@ -390,6 +460,7 @@ local function openPost(postId)
   local post, now
   local function refresh()
     local reply = request({ cmd = "openPost", post = postId })
+    fetchPictures()
     if reply.ok then post, now = reply.view, reply.now
     elseif reply.err == "Post was deleted" then post = nil notify(reply.err) end
   end
@@ -432,6 +503,7 @@ local function openCrafted()
   local function refresh()
     local reply = request({ cmd = "feed", rev = rev })
     if not reply.ok then return end
+    fetchPictures()
     now = reply.now
     if not reply.same then posts, rev = reply.posts, reply.rev end
   end
@@ -726,7 +798,23 @@ local function launch(id)
       open(app)
     end,
     back = back, notify = notify, put = put, button = button, wrap = wrap,
-    request = request, download = download,
+    request = request, download = download, withName = withName,
+    picture = putPicture, blackout = usePalette,
+    -- After the modem was swapped for something else
+    reconnect = function() peripheral.find("modem", rednet.open) return rednet.isOpen() end,
+    askBrain = function(msg, seconds)
+      local channel = PROTOCOL .. "_brain"
+      local brain = rednet.lookup(channel, "brain")
+      if not brain then return nil, "Brain computer not found" end
+      msg.rid = math.random(1, 1000000000)
+      rednet.send(brain, msg, channel)
+      local deadline = os.clock() + seconds
+      while os.clock() < deadline do
+        local id, answer = rednet.receive(channel, deadline - os.clock())
+        if id == brain and type(answer) == "table" and answer.rid == msg.rid then return answer end
+      end
+      return nil, "Brain computer did not answer"
+    end,
     myName = function() return myName end,
     getJSON = function(url)
       local data, err = download(url)

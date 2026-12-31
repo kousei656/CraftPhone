@@ -1,5 +1,12 @@
 [
   {
+    "id": "camera",
+    "name": "Camera",
+    "about": "Take photos and post them on Crafted.",
+    "icon": "[o]",
+    "colour": "magenta"
+  },
+  {
     "id": "weather",
     "name": "Weather",
     "about": "Real weather for any city in the world.",
