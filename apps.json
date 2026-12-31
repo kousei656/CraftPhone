@@ -7,6 +7,13 @@
     "colour": "magenta"
   },
   {
+    "id": "craftgpt",
+    "name": "craftGPT",
+    "about": "Ask an AI anything.",
+    "icon": "AI",
+    "colour": "green"
+  },
+  {
     "id": "weather",
     "name": "Weather",
     "about": "Real weather for any city in the world.",
