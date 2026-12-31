@@ -23,6 +23,8 @@ local FUEL_LOW = 200           -- go and refuel below this
 local FUEL_FULL = 2000         -- fill up to about this
 local USE_AI = true            -- ask the brain computer for answers to players
 local AI_TALKS = 0.85          -- how many of the turtles' own chats use the AI (0 to 1)
+local GUARD_BLOCKS = 7         -- the guard notices players this close to him
+local PASSWORD = "carrot"      -- strangers who say this may pass
 local FOLLOW_SECONDS = 45      -- keep talking to a player this long without hearing a name
 local GOSSIP_ABOUT_PLAYERS = true -- silly rumors about players who talk to them
 local NAMES = { mayor = "Mossworth", guard = "Sarge", gossip1 = "Whispa", gossip2 = "Nosy" }
@@ -256,6 +258,12 @@ local VISITED = {
   mayor = { "Ah, a visitor! Do you have an appointment?", "Splendid to see you. Don't look in the chest.", "I'm very busy. Please, stay all day." },
   guard = { "Halt! Oh, it's you.", "State your business. Slowly.", "I was awake the whole time." },
 }
+local GUARD_FRIEND = { "Welcome back, {me}. Everything is quiet.", "{me}! Go right in. The bush behaved today.", "At ease, {me}. I was awake the whole time.", "Good to see you, {me}. No carrots yet?", "Boss {me} on site! Everybody look busy!" }
+local GUARD_HALT = { "HALT, {me}! This is a restricted basement.", "Stop right there, {me}! Turtles only.", "Freeze, {me}! State your business.", "Not one more step, {me}!" }
+local GUARD_BLOCK = { "Password, {me}? Think orange. Think crunchy.", "Nobody gets past me, {me}. What's the password?", "I'm standing here on purpose, {me}. Password?", "You shall not... just tell me the password, {me}." }
+local GUARD_WARN = { "Still waiting, {me}. I have all day. I'm a turtle.", "This goes in my report, {me}. Page fourteen.", "I'm watching you, {me}. Both of my eyes are.", "Last warning, {me}! The one before was also last." }
+local GUARD_PASS = { "Correct. You may pass, {me}. Touch nothing orange.", "That's it! Go ahead, {me}. Who told you?", "Password accepted, {me}. I need to change it again." }
+local GUARD_LEFT = { "And stay out, {me}! ...Or come back with carrots.", "{me} has left. The perimeter is safe.", "Good choice, {me}." }
 -- END OF SCRIPT -------------------------------------------------
 
 math.randomseed(os.epoch("utc") + os.getComputerID() * 7919)
@@ -450,6 +458,17 @@ local function answer(player, words)
   return fallback, nil
 end
 
+-- Guard duty: who is near, and may they be here?
+local seen = {} -- player = { near, friend, passed, told, ... }
+local function checkPassword(player, words)
+  local s = seen[player]
+  if not (s and s.near and not s.friend and not s.passed and words[PASSWORD:lower()]) then return false end
+  s.passed = os.clock() + 1800
+  s.chase = nil
+  say((pick(GUARD_PASS):gsub("{me}", player)), 0.8)
+  return true
+end
+
 local questions = {} -- for the AI
 local function onChat(player, message)
   if type(player) ~= "string" or type(message) ~= "string" then return end
@@ -486,6 +505,8 @@ local function onChat(player, message)
       return
     end
   end
+
+  if kind == "guard" and checkPassword(player, words) then return end
 
   local visits = memory.players[player] or 0
   if target then
@@ -1037,8 +1058,8 @@ local function waitForTurn()
 end
 
 -- Wait for a turn, do something, walk home again (or stay out)
-local function trip(action, stayOut)
-  if not waitForTurn() then return end
+local function trip(action, stayOut, urgent)
+  if not urgent and not waitForTurn() then return end
   walking = true
   while wiggling do sleep(0.1) end
   broadcast({ here = true, walking = true })
@@ -1148,6 +1169,40 @@ local function visitSomeone()
   end
 end
 
+-- Stay close while a stranger is here
+local function guarding()
+  for _, s in pairs(seen) do
+    if s.near and not s.friend and not s.passed then return true end
+  end
+  return false
+end
+
+-- The guard walks up to a stranger and stands in the way
+local function someoneToStop()
+  for name, s in pairs(seen) do
+    if s.chase and s.near then return name, s end
+  end
+end
+
+local function stopStranger(name, s)
+  s.chase = nil
+  if not s.x then return end
+  for _ = 1, 3 do -- they may keep moving
+    local target = { x = math.floor(s.x), y = math.floor(s.y), z = math.floor(s.z) }
+    if math.abs(target.y - pos.y) > 1 or distance(target, pos) > 20 then break end
+    target.y = pos.y
+    margin = 4
+    if distance(target, pos) > 1 then walkTo(target, true, 25) end
+    margin = 8
+    for d = 0, 3 do
+      if pos.x + DX[d] == target.x and pos.z + DZ[d] == target.z then face(d) end
+    end
+    sleep(0.5)
+    if not s.near or distance({ x = math.floor(s.x), y = pos.y, z = math.floor(s.z) }, pos) <= 2 then break end
+  end
+  if s.near and not s.passed and s.told == 0 then say((pick(GUARD_BLOCK):gsub("{me}", name))) end
+end
+
 local function setUpHome()
   if fuel() < FUEL_LOW then eatFromInventory() end
   if fuel() < 2 then return false, "No fuel. Give me charcoal and I'll start walking" end
@@ -1192,7 +1247,14 @@ local function walks()
       if fuel() < FUEL_LOW and os.clock() >= nextRefuel then orders.refuel = true end
     end
     if orders.again and os.clock() >= orders.again then orders.refuel = true end
-    if orders.refuel then
+    local stranger, info = someoneToStop()
+    if stranger and fuel() > 30 then
+      trip(function()
+        writeFile(AWAY_FILE, "guard")
+        stopStranger(stranger, info)
+      end, true, true)
+      nextStroll = os.clock() + 20
+    elseif orders.refuel then
       orders.again = nil
       local asked = orders.asked
       orders.refuel, orders.asked = nil, nil
@@ -1220,7 +1282,7 @@ local function walks()
       end
     elseif not same(pos, home) and fuel() > 0 and (memory.stay or not ROAM or fuel() < FUEL_LOW) then
       trip(function() sleep(20) end)
-    elseif os.clock() >= nextVisit then
+    elseif os.clock() >= nextVisit and not guarding() then
       nextVisit = os.clock() + minutes(WALK_MINUTES)
       if not memory.stay and fuel() >= FUEL_LOW and os.clock() - lastHeard > 12 then
         trip(function()
@@ -1228,7 +1290,7 @@ local function walks()
           visitSomeone()
         end, ROAM)
       end
-    elseif ROAM and not memory.stay and os.clock() >= nextStroll and fuel() >= FUEL_LOW
+    elseif ROAM and not memory.stay and not guarding() and os.clock() >= nextStroll and fuel() >= FUEL_LOW
       and os.clock() - talkedAt > FOLLOW_SECONDS then -- don't walk off during a chat with a player
       trip(function()
         writeFile(AWAY_FILE, "stroll")
@@ -1261,6 +1323,56 @@ local function joinCrafted()
     if reply.ok then return server, reply.name end
     if reply.err ~= "Name is taken" then return nil end
     sleep(1)
+  end
+end
+
+local function guardDuty()
+  if kind ~= "guard" then while true do sleep(3600) end end
+  while true do
+    local _, msg = rednet.receive(PROTOCOL .. "_players")
+    if type(msg) == "table" and type(msg.players) == "table" then
+      local now, close = os.clock(), {}
+      for _, p in ipairs(msg.players) do
+        if type(p) == "table" and type(p.name) == "string" and p.name:match("^[%w_]+$") and #p.name <= 20 then
+          local away = 0 -- without a position: near the detector counts
+          local at = spot
+          if at and tonumber(p.x) and tonumber(p.y) and tonumber(p.z) then
+            away = math.max(math.abs(p.x - at.x - 0.5), math.abs(p.z - at.z - 0.5), math.abs(p.y - at.y) * 2)
+          end
+          local s = seen[p.name] or { lastNear = -1000 }
+          seen[p.name] = s
+          s.friend = p.friend == true
+          s.x, s.y, s.z = tonumber(p.x), tonumber(p.y), tonumber(p.z)
+          if s.passed and now > s.passed then s.passed = nil end
+          -- A bit further to leave than to arrive, so he doesn't flicker
+          if away <= GUARD_BLOCKS + (s.near and 3 or 0) then
+            close[p.name] = true
+            if not s.near then
+              s.near = true
+              local isNew = now - s.lastNear > 240
+              if s.friend then
+                if isNew then say((pick(GUARD_FRIEND):gsub("{me}", p.name))) end
+              elseif not s.passed then
+                say((pick(GUARD_HALT):gsub("{me}", p.name)))
+                s.told, s.chase, s.nextWarning = 0, true, now + 15
+                playerTime = now -- the others stop chatting
+              end
+            elseif not s.friend and not s.passed and s.told < 3 and now >= s.nextWarning then
+              s.told, s.nextWarning = s.told + 1, now + 25
+              s.chase = true
+              say((pick(GUARD_WARN):gsub("{me}", p.name)))
+            end
+            s.lastNear = now
+          end
+        end
+      end
+      for name, s in pairs(seen) do
+        if s.near and not close[name] and now - s.lastNear > 5 then
+          s.near, s.chase = false, nil
+          if not s.friend and not s.passed then say((pick(GUARD_LEFT):gsub("{me}", name))) end
+        end
+      end
+    end
   end
 end
 
@@ -1312,6 +1424,6 @@ end
 
 term.clear()
 term.setCursorPos(1, 1)
-print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v7")
+print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v8")
 parallel.waitForAny(speaker, listenToPlayers, listenToBrain, listenToVillage, heartbeat,
-  conversations, muttering, crafted, walks, thinking, fetchLines)
+  conversations, muttering, crafted, walks, thinking, fetchLines, guardDuty)
