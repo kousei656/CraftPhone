@@ -1,0 +1,23 @@
+[
+  {
+    "id": "weather",
+    "name": "Weather",
+    "about": "Real weather for any city in the world.",
+    "icon": "*",
+    "colour": "lightBlue"
+  },
+  {
+    "id": "wiki",
+    "name": "Wiki",
+    "about": "Look up anything on Wikipedia.",
+    "icon": "W",
+    "colour": "grey"
+  },
+  {
+    "id": "snake",
+    "name": "Snake",
+    "about": "Eat apples, don't bite yourself. Arrow keys.",
+    "icon": "~~o",
+    "colour": "lime"
+  }
+]
