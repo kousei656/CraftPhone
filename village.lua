@@ -9,7 +9,8 @@
 local PROTOCOL = "mydc"        -- must be the same on every computer
 local HOSTNAME = "main"
 local CHAT_RANGE = 24          -- how many blocks away players see them talk
-local TALK_MINUTES = { 3, 6 }  -- wait between group conversations (from, to)
+local PARTY_MINUTES = 3        -- they chat with each other this long...
+local BREAK_MINUTES = { 6, 8 } -- ...then the AI rests this long (from, to)
 local MUTTER_MINUTES = { 4, 9 }-- wait between single gossip lines
 local POST_MINUTES = 60        -- about how often a gossip posts on Crafted
 local WALK_MINUTES = { 3, 6 }  -- wait between visits to another turtle
@@ -21,6 +22,8 @@ local CHEST_FRONT = { x = -17, y = 40, z = -256 } -- free block in front of it
 local FUEL_LOW = 200           -- go and refuel below this
 local FUEL_FULL = 2000         -- fill up to about this
 local USE_AI = true            -- ask the brain computer for answers to players
+local AI_TALKS = 0.85          -- how many of the turtles' own chats use the AI (0 to 1)
+local FOLLOW_SECONDS = 45      -- keep talking to a player this long without hearing a name
 local GOSSIP_ABOUT_PLAYERS = true -- silly rumors about players who talk to them
 local NAMES = { mayor = "Mossworth", guard = "Sarge", gossip1 = "Whispa", gossip2 = "Nosy" }
 ---------------------------------------------------------------
@@ -430,7 +433,8 @@ local function order(name) -- "refuel", "stay" or "walk"
 end
 
 -- Talking with players ---------------------------------------------------------
-local talkedAt = -100
+local talkedAt = -100    -- when a player last talked to me
+local playerTime = -100  -- when a player last talked to any turtle
 local lastTalk = {} -- player = when they last talked to me
 
 local function answer(player, words)
@@ -490,11 +494,15 @@ local function onChat(player, message)
   end
 
   local lines, word = answer(player, words)
-  local following = not target and word and os.clock() - (lastTalk[player] or -100) < 20
+  local following = not target and (word or USE_AI)
+    and os.clock() - (lastTalk[player] or -100) < (USE_AI and FOLLOW_SECONDS or 20)
+  if target then playerTime = os.clock() end
   if target == role or following then
     log(player .. ": " .. message)
-    lastTalk[player] = os.clock()
     talkedAt = os.clock()
+    playerTime = os.clock()
+    -- "bye" ends the conversation
+    lastTalk[player] = not (words.bye or words.goodbye or words.cya) and os.clock() or nil
     if lines == "GOSSIP" then lines = mutters
     elseif lines == "GREET" then lines = visits >= 3 and GREET_FRIEND or GREET_STRANGER end
     local about = somePlayer()
@@ -543,22 +551,30 @@ local function listenToBrain()
 end
 
 -- Real answers from the AI, or the scripted line if it doesn't work ------------------
-local function askBrain(brain, question)
+local function callBrain(brain, msg, seconds)
   local channel = PROTOCOL .. "_brain"
   local rid = math.random(1, 1000000000)
-  rednet.send(brain, { rid = rid, ask = role, player = question.player,
-    message = question.message:sub(1, 200) }, channel)
-  local deadline = os.clock() + 17
+  msg.rid = rid
+  rednet.send(brain, msg, channel)
+  local deadline = os.clock() + seconds
   while true do
     local left = deadline - os.clock()
     if left <= 0 then return nil, "the brain did not reply" end
     local id, answer = rednet.receive(channel, left)
-    if id == brain and type(answer) == "table" and answer.rid == rid then
-      if type(answer.reply) ~= "string" then return nil, tostring(answer.err) end
-      local text = answer.reply:gsub("[^\32-\126]", ""):sub(1, 200)
-      return text ~= "" and text or nil
-    end
+    if id == brain and type(answer) == "table" and answer.rid == rid then return answer end
   end
+end
+
+local function askBrain(brain, msg, seconds)
+  local answer, problem = callBrain(brain, msg, seconds)
+  if not answer then return nil, problem end
+  if type(answer.reply) ~= "string" then return nil, tostring(answer.err) end
+  local text = answer.reply:gsub("[^\32-\126]", ""):sub(1, 200)
+  return text ~= "" and text or nil
+end
+
+local function findBrain()
+  return USE_AI and rednet.isOpen() and rednet.lookup(PROTOCOL .. "_brain", "brain") or nil
 end
 
 local function thinking()
@@ -567,14 +583,15 @@ local function thinking()
     local question = table.remove(questions, 1)
     if question then
       if not brain and rednet.isOpen() and os.clock() >= nextLook then
-        brain = rednet.lookup(PROTOCOL .. "_brain", "brain")
+        brain = findBrain()
         nextLook = os.clock() + 10
         if not brain then log("AI: no brain computer found") end
       end
       local answer, problem
       if brain then
         log("AI: asking brain #" .. brain)
-        answer, problem = askBrain(brain, question)
+        answer, problem = askBrain(brain, { ask = role, player = question.player,
+          message = question.message:sub(1, 200) }, 30)
         if not answer then
           log("AI: " .. tostring(problem or "empty answer"))
           brain = nil
@@ -605,6 +622,7 @@ end
 -- Only one turtle walks at a time. The leader decides whose turn it is.
 local home, spot, homes = nil, nil, {} -- spot = where it stands right now
 local walker, walkerSeen, granted = nil, 0, false
+local nextParty = 0 -- when the next round of conversations starts
 
 local function wayIsFree(r)
   if walking then return r == role end
@@ -630,6 +648,27 @@ local function playLine(talk, number, player)
   say(text)
 end
 
+-- Lines of a chat written by the AI: every turtle gets its own from the brain
+local aiLines = {}
+local function playAILine(talk, number, who)
+  lastHeard = os.clock()
+  if who == role then aiLines[#aiLines + 1] = { talk = talk, line = number } end
+end
+
+local function fetchLines()
+  local brain
+  while true do
+    local wanted = table.remove(aiLines, 1)
+    if wanted then
+      brain = brain or findBrain()
+      local text = brain and askBrain(brain, { talk = wanted.talk, line = wanted.line }, 4)
+      if text then say(text) else brain = nil end
+    else
+      sleep(0.2)
+    end
+  end
+end
+
 local function listenToVillage()
   if not connected then while true do sleep(3600) end end
   while true do
@@ -641,6 +680,8 @@ local function listenToVillage()
         log("Turtle " .. id .. " is also " .. role .. "! Give it another role.")
       end
       alive[msg.role] = os.clock()
+      if tonumber(msg.rest) then nextParty = os.clock() + math.min(3600, tonumber(msg.rest)) end
+      if msg.ai then playAILine(msg.ai, msg.line, msg.who) end
       if msg.talk then playLine(msg.talk, msg.line, msg.player) end
       local h = msg.home
       if type(h) == "table" and tonumber(h.x) and tonumber(h.y) and tonumber(h.z) then
@@ -679,29 +720,70 @@ local function possibleTalks(player)
   return list
 end
 
+-- A new conversation written by the AI. Gives back false if that didn't work.
+local function aiTalk()
+  local brain = findBrain()
+  if not brain then return false end
+  local roles = {}
+  for _, r in ipairs(ORDER) do
+    if isAlive(r) then roles[#roles + 1] = r end
+  end
+  if #roles < 2 then return false end
+  -- Sometimes only two or three of them talk
+  while #roles > 2 and math.random() < 0.4 do table.remove(roles, math.random(#roles)) end
+  local answer, problem = callBrain(brain, { roles = roles }, 35)
+  if not answer or type(answer.plan) ~= "table" or #answer.plan == 0 then
+    log("AI talk: " .. tostring(problem or answer and answer.err))
+    return false
+  end
+  for number, line in ipairs(answer.plan) do
+    if os.clock() - playerTime < 15 then break end -- a player wants to talk
+    broadcast({ ai = answer.talk, line = number, who = line.role })
+    playAILine(answer.talk, number, line.role)
+    sleep(3 + (tonumber(line.length) or 60) * 0.04)
+  end
+  return true
+end
+
 -- The first turtle in ORDER that is awake starts the conversations
 local usedTalks = {}
+local function conversation()
+  if math.random() < AI_TALKS and aiTalk() then return end
+  local player = somePlayer()
+  local options, fresh = possibleTalks(player), {}
+  for _, i in ipairs(options) do
+    if not usedTalks[i] then fresh[#fresh + 1] = i end
+  end
+  if #fresh == 0 then usedTalks, fresh = {}, options end
+  if #fresh == 0 then return end
+  local talk = fresh[math.random(#fresh)]
+  usedTalks[talk] = true
+  for number, line in ipairs(TALKS[talk]) do
+    broadcast({ talk = talk, line = number, player = player })
+    playLine(talk, number, player)
+    sleep(2.5 + #line * 0.03)
+  end
+end
+
 local function conversations()
   sleep(20)
   while true do
-    if leader() == role then
-      local player = somePlayer()
-      local options, fresh = possibleTalks(player), {}
-      for _, i in ipairs(options) do
-        if not usedTalks[i] then fresh[#fresh + 1] = i end
-      end
-      if #fresh == 0 then usedTalks, fresh = {}, options end
-      if #fresh > 0 then
-        local talk = fresh[math.random(#fresh)]
-        usedTalks[talk] = true
-        for number, line in ipairs(TALKS[talk]) do
-          broadcast({ talk = talk, line = number, player = player })
-          playLine(talk, number, player)
-          sleep(2.5 + #line * 0.03)
+    if leader() == role and os.clock() >= nextParty then
+      local stop = os.clock() + PARTY_MINUTES * 60
+      while os.clock() < stop and leader() == role do
+        if os.clock() - playerTime < 40 then
+          sleep(3) -- let players finish first
+        else
+          conversation()
+          sleep(6 + math.random() * 8)
         end
       end
+      -- Everybody remembers the break, in case another turtle takes over
+      local rest = minutes(BREAK_MINUTES)
+      nextParty = os.clock() + rest
+      broadcast({ rest = rest })
     end
-    sleep(minutes(TALK_MINUTES))
+    sleep(2)
   end
 end
 
@@ -1147,7 +1229,7 @@ local function walks()
         end, ROAM)
       end
     elseif ROAM and not memory.stay and os.clock() >= nextStroll and fuel() >= FUEL_LOW
-      and os.clock() - talkedAt > 25 then -- don't walk off during a chat with a player
+      and os.clock() - talkedAt > FOLLOW_SECONDS then -- don't walk off during a chat with a player
       trip(function()
         writeFile(AWAY_FILE, "stroll")
         stroll()
@@ -1230,6 +1312,6 @@ end
 
 term.clear()
 term.setCursorPos(1, 1)
-print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v5")
+print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v7")
 parallel.waitForAny(speaker, listenToPlayers, listenToBrain, listenToVillage, heartbeat,
-  conversations, muttering, crafted, walks, thinking)
+  conversations, muttering, crafted, walks, thinking, fetchLines)
