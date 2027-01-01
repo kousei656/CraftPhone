@@ -269,7 +269,7 @@ local MYSTERY = {
   stolen = { "the golden bucket", "the mayor's second hat", "the last pumpkin pie", "the village bell", "my secret tunnel map", "the melon's campaign speech" },
   crumbs = { "carrot crumbs", "cookie crumbs", "potato peels", "pumpkin seeds", "cake crumbs" },
   paint = { "red paint", "blue paint", "purple paint", "yellow paint", "green paint" },
-  start = "Citizens! Somebody stole {stolen}! Detective {me}, question Sarge, Whispa and Nosy. Ask me for a clue, then tell me who you accuse!",
+  start = "NEW CASE! Somebody stole {stolen}! Detective {me}, question Sarge, Whispa and Nosy. Ask me for a clue, then tell me who you accuse!",
   scene = { "At the scene we found {crumbs} and {paint}. The thief left BOTH. Ask the others what they know.", "Remember, detective: the thief had {crumbs} AND {paint}. Somebody innocent may only have one of them." },
   eater = { "{crumbs}? Fine, yes, I snack on that. But there is no paint on me. Look!", "I saw {thief} next to the bucket of {paint} that evening. Just saying.", "I was snacking at home. Ask anybody. Well, nobody saw me. But still." },
   painter = { "Yes, there's {paint} on me. I painted the fence! I don't even like snacks.", "{thief} was munching something that night. Sounded a lot like {crumbs}.", "I was at the fence until sunset. The paint was still wet." },
@@ -512,7 +512,8 @@ local ASKING = { "clue", "clues", "saw", "see", "seen", "know", "knew", "night",
 -- Gives back true if the message belonged to the mystery
 local function mystery(player, words, target)
   if case and os.clock() > case.ends then case = nil end
-  if words.mystery and (words.start or words.new or words.begin or words.play) then
+  local startWord = words.start or words.new or words.begin or words.play or words.another
+  if (words.mystery or words.murder) and (startWord or target == "mayor") then
     if kind == "mayor" then
       if case then
         say(fill("We still have an open case, {me}! {stolen} is missing. Ask me for a clue.", player), 0.8)
@@ -528,8 +529,19 @@ local function mystery(player, words, target)
     end
     return true
   end
-  if not case then return false end
-  if words.accuse or words.accused or words.arrest then
+  -- "i accuse nosy", or told to the mayor: "nosy did it", "sarge is the thief"
+  local accuses = words.accuse or words.accused or words.accusing or words.arrest
+  if not accuses and target == "mayor" and not (words.who or words.what or words.did and words.you) then
+    local name = words.guard
+    for _, s in ipairs(SUSPECTS) do name = name or words[NAMES[s]:lower()] end
+    accuses = name and (words.thief or words.murderer or words.killer or words.culprit or words.guilty or words.did and words.it)
+  end
+  if not case then
+    if not accuses then return false end
+    if kind == "mayor" then say("There is no open case, " .. player .. "! Say: mayor start a mystery", 0.8) end
+    return true
+  end
+  if accuses then
     if kind ~= "mayor" then return true end
     local name
     for _, s in ipairs(SUSPECTS) do if words[NAMES[s]:lower()] then name = s end end
@@ -585,14 +597,13 @@ local function onChat(player, message)
 
   -- Who is being talked to?
   local target
-  for _, r in ipairs(ORDER) do
-    if words[NAMES[r]:lower()] then target = r break end
-  end
-  if not target then
-    if words.mayor then target = "mayor"
-    elseif words.guard then target = "guard"
-    elseif words.gossip or words.gossips then target = #message % 2 == 0 and "gossip1" or "gossip2"
+  for word in plain:gmatch("%S+") do -- whoever is named first
+    for _, r in ipairs(ORDER) do
+      if word == NAMES[r]:lower() then target = r end
     end
+    if word == "mayor" or word == "guard" then target = target or word
+    elseif word == "gossip" or word == "gossips" then target = target or (#message % 2 == 0 and "gossip1" or "gossip2") end
+    if target then break end
   end
 
   if words.turtles or target == role then
@@ -1619,6 +1630,6 @@ end
 
 term.clear()
 term.setCursorPos(1, 1)
-print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v9")
+print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v10")
 parallel.waitForAny(speaker, listenToPlayers, listenToBrain, listenToVillage, heartbeat,
   conversations, muttering, crafted, walks, thinking, fetchLines, guardDuty)
