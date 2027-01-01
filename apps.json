@@ -33,5 +33,12 @@
     "about": "Eat apples, don't bite yourself. Arrow keys.",
     "icon": "~~o",
     "colour": "lime"
+  },
+  {
+    "id": "base",
+    "name": "Base",
+    "about": "Your items, power and the shop.",
+    "icon": "/^\\",
+    "colour": "blue"
   }
 ]

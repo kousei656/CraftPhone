@@ -802,10 +802,10 @@ local function launch(id)
     picture = putPicture, blackout = usePalette,
     -- After the modem was swapped for something else
     reconnect = function() peripheral.find("modem", rednet.open) return rednet.isOpen() end,
-    askBrain = function(msg, seconds)
-      local channel = PROTOCOL .. "_brain"
-      local brain = rednet.lookup(channel, "brain")
-      if not brain then return nil, "Brain computer not found" end
+    askComputer = function(which, msg, seconds)
+      local channel = PROTOCOL .. "_" .. which
+      local brain = rednet.lookup(channel, which)
+      if not brain then return nil, which:sub(1, 1):upper() .. which:sub(2) .. " computer not found" end
       msg.rid = math.random(1, 1000000000)
       rednet.send(brain, msg, channel)
       local deadline = os.clock() + seconds
@@ -813,7 +813,7 @@ local function launch(id)
         local id, answer = rednet.receive(channel, deadline - os.clock())
         if id == brain and type(answer) == "table" and answer.rid == msg.rid then return answer end
       end
-      return nil, "Brain computer did not answer"
+      return nil, which:sub(1, 1):upper() .. which:sub(2) .. " computer did not answer"
     end,
     myName = function() return myName end,
     getJSON = function(url)
@@ -825,6 +825,7 @@ local function launch(id)
     save = function(value) return writeFile(dataFile, textutils.serialize(value)) end,
     load = function() return textutils.unserialize(readFile(dataFile) or "") end,
   }
+  phone.askBrain = function(msg, seconds) return phone.askComputer("brain", msg, seconds) end
   local app, err = load(code, "=" .. id, "t", _ENV or getfenv())
   if not app then return notify("App is broken: " .. tostring(err)) end
   local ok, problem = pcall(app, phone)

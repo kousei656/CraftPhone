@@ -264,6 +264,23 @@ local GUARD_BLOCK = { "Password, {me}? Think orange. Think crunchy.", "Nobody ge
 local GUARD_WARN = { "Still waiting, {me}. I have all day. I'm a turtle.", "This goes in my report, {me}. Page fourteen.", "I'm watching you, {me}. Both of my eyes are.", "Last warning, {me}! The one before was also last." }
 local GUARD_PASS = { "Correct. You may pass, {me}. Touch nothing orange.", "That's it! Go ahead, {me}. Who told you?", "Password accepted, {me}. I need to change it again." }
 local GUARD_LEFT = { "And stay out, {me}! ...Or come back with carrots.", "{me} has left. The perimeter is safe.", "Good choice, {me}." }
+-- Mystery: {thief} did it, {a} and {b} are innocent. Two traces point to the thief.
+local MYSTERY = {
+  stolen = { "the golden bucket", "the mayor's second hat", "the last pumpkin pie", "the village bell", "my secret tunnel map", "the melon's campaign speech" },
+  crumbs = { "carrot crumbs", "cookie crumbs", "potato peels", "pumpkin seeds", "cake crumbs" },
+  paint = { "red paint", "blue paint", "purple paint", "yellow paint", "green paint" },
+  start = "Citizens! Somebody stole {stolen}! Detective {me}, question Sarge, Whispa and Nosy. Ask me for a clue, then tell me who you accuse!",
+  scene = { "At the scene we found {crumbs} and {paint}. The thief left BOTH. Ask the others what they know.", "Remember, detective: the thief had {crumbs} AND {paint}. Somebody innocent may only have one of them." },
+  eater = { "{crumbs}? Fine, yes, I snack on that. But there is no paint on me. Look!", "I saw {thief} next to the bucket of {paint} that evening. Just saying.", "I was snacking at home. Ask anybody. Well, nobody saw me. But still." },
+  painter = { "Yes, there's {paint} on me. I painted the fence! I don't even like snacks.", "{thief} was munching something that night. Sounded a lot like {crumbs}.", "I was at the fence until sunset. The paint was still wet." },
+  thief = { "Me? No crumbs, no paint, no idea what you mean. Nice weather.", "If you ask me, {eater} looks guilty. Very guilty. Look at that face.", "I was asleep. Deeply asleep. I even remember being asleep." },
+  right = "{thief}! You found the thief, {me}, and {stolen} is back. Case closed!",
+  wrong = "{name}? No, {me}, that's not it. {left}",
+  over = "The thief got away! It was {thief} all along. Better luck next time, detectives.",
+  post = "Case closed! Detective {me} found out that {thief} stole {stolen}. Three cheers!",
+}
+local DELIVER = { "One order for {me}: {what}! No refunds, no questions.", "Delivery for {me}! {what}. I didn't look inside. I looked a little.", "Here, {me}: {what}. Tips are paid in secrets." }
+local DELIVER_FAIL = { "I can't reach you, {me}. Your {what} is in the pickup chest.", "Too many walls, {me}. I left your {what} in the pickup chest." }
 -- END OF SCRIPT -------------------------------------------------
 
 math.randomseed(os.epoch("utc") + os.getComputerID() * 7919)
@@ -458,6 +475,95 @@ local function answer(player, words)
   return fallback, nil
 end
 
+-- Real things that happened, to gossip about
+local happened, extraPosts = {}, {}
+local function note(text)
+  for _, old in ipairs(happened) do if old == text then return end end
+  happened[#happened + 1] = text
+  while #happened > 6 do table.remove(happened, 1) end
+end
+
+-- The murder mystery (well, the theft mystery) ------------------------------
+local case -- { thief, eater, painter, stolen, crumbs, paint, ends }
+local broadcast -- defined further down
+local SUSPECTS = { "guard", "gossip1", "gossip2" }
+local said = {}
+
+local function fill(text, me, more)
+  local values = { me = me, stolen = MYSTERY.stolen[case.stolen], crumbs = MYSTERY.crumbs[case.crumbs], paint = MYSTERY.paint[case.paint],
+    thief = NAMES[case.thief], eater = NAMES[case.eater], painter = NAMES[case.painter] }
+  text = text:gsub("{(%a+)}", function(k) return more and more[k] or values[k] end)
+  return (text:gsub("^%l", string.upper))
+end
+
+local function setCase(c) -- only takes known values, so nobody can sneak in text
+  if type(c) ~= "table" then return end
+  local count = 0
+  for _, s in ipairs(SUSPECTS) do if c.thief == s or c.eater == s or c.painter == s then count = count + 1 end end
+  if count ~= 3 or not (MYSTERY.stolen[c.stolen] and MYSTERY.crumbs[c.crumbs] and MYSTERY.paint[c.paint]) then return end
+  case = { thief = c.thief, eater = c.eater, painter = c.painter, stolen = c.stolen, crumbs = c.crumbs, paint = c.paint,
+    ends = os.clock() + 2400, wrong = 0 }
+  said = {}
+end
+
+local ASKING = { "clue", "clues", "saw", "see", "seen", "know", "knew", "night", "evening", "alibi", "thief", "stole", "stolen", "steal",
+  "mystery", "crime", "crumbs", "paint", "where", "who", "what", "guilty", "happened", "case", "hint", "evidence" }
+
+-- Gives back true if the message belonged to the mystery
+local function mystery(player, words, target)
+  if case and os.clock() > case.ends then case = nil end
+  if words.mystery and (words.start or words.new or words.begin or words.play) then
+    if kind == "mayor" then
+      if case then
+        say(fill("We still have an open case, {me}! {stolen} is missing. Ask me for a clue.", player), 0.8)
+      else
+        local s = { "guard", "gossip1", "gossip2" }
+        for i = 3, 2, -1 do local j = math.random(i) s[i], s[j] = s[j], s[i] end
+        local c = { thief = s[1], eater = s[2], painter = s[3], stolen = math.random(#MYSTERY.stolen),
+          crumbs = math.random(#MYSTERY.crumbs), paint = math.random(#MYSTERY.paint) }
+        setCase(c)
+        broadcast({ case = c })
+        say(fill(MYSTERY.start, player), 0.8)
+      end
+    end
+    return true
+  end
+  if not case then return false end
+  if words.accuse or words.accused or words.arrest then
+    if kind ~= "mayor" then return true end
+    local name
+    for _, s in ipairs(SUSPECTS) do if words[NAMES[s]:lower()] then name = s end end
+    if words.guard then name = name or "guard" end
+    if not name then
+      say("Who do you accuse? Sarge, Whispa or Nosy?", 0.8)
+    elseif name == case.thief then
+      say(fill(MYSTERY.right, player), 0.8)
+      extraPosts[#extraPosts + 1] = fill(MYSTERY.post, player)
+      case = nil
+      broadcast({ caseClosed = true })
+    else
+      case.wrong = case.wrong + 1
+      if case.wrong >= 2 then
+        say(fill(MYSTERY.over, player), 0.8)
+        case = nil
+        broadcast({ caseClosed = true })
+      else
+        say(fill(MYSTERY.wrong, player, { name = NAMES[name], left = "You have one more try!" }), 0.8)
+      end
+    end
+    return true
+  end
+  if target ~= role then return false end
+  local asks = false
+  for _, word in ipairs(ASKING) do asks = asks or words[word] end
+  if not asks then return false end
+  local lines = role == case.thief and MYSTERY.thief or role == case.eater and MYSTERY.eater
+    or role == case.painter and MYSTERY.painter or MYSTERY.scene
+  said[player] = (said[player] or 0) % #lines + 1
+  say(fill(lines[said[player]], player), 0.8)
+  return true
+end
+
 -- Guard duty: who is near, and may they be here?
 local seen = {} -- player = { near, friend, passed, told, ... }
 local function checkPassword(player, words)
@@ -507,6 +613,13 @@ local function onChat(player, message)
   end
 
   if kind == "guard" and checkPassword(player, words) then return end
+  -- While a case is open, "what did you see?" also works without the name
+  local asked = target or (case and os.clock() - (lastTalk[player] or -100) < FOLLOW_SECONDS and role) or nil
+  if mystery(player, words, asked) then
+    if asked == role then lastTalk[player], talkedAt = os.clock(), os.clock() elseif target then lastTalk[player] = nil end
+    playerTime = os.clock()
+    return
+  end
 
   local visits = memory.players[player] or 0
   if target then
@@ -650,7 +763,7 @@ local function wayIsFree(r)
   return not walker or walker == r or os.clock() - walkerSeen > 15
 end
 
-local function broadcast(msg)
+function broadcast(msg)
   msg.role = role
   if connected then rednet.broadcast(msg, CHANNEL) end
 end
@@ -696,6 +809,18 @@ local function listenToVillage()
     local id, msg = rednet.receive(CHANNEL)
     if type(msg) == "table" and msg.order == "refuel" then
       order("refuel") -- the button on the phone
+    elseif type(msg) == "table" and type(msg.deliver) == "table" then
+      local d = msg.deliver
+      local function good(p) return type(p) == "table" and tonumber(p.x) and tonumber(p.y) and tonumber(p.z) end
+      if good(d.chest) and good(d.front) and good(d.to) and type(d.player) == "string" and type(d.what) == "string" then
+        -- The first of these that is awake goes
+        for _, r in ipairs({ "gossip2", "gossip1", "mayor" }) do
+          if isAlive(r) then
+            if r == role then orders.deliver = d end
+            break
+          end
+        end
+      end
     elseif type(msg) == "table" and NAMES[msg.role] then
       if msg.role == role and msg.here then
         log("Turtle " .. id .. " is also " .. role .. "! Give it another role.")
@@ -716,6 +841,8 @@ local function listenToVillage()
       end
       if msg.grant == role then granted = true
       elseif NAMES[msg.grant or ""] then walker, walkerSeen = msg.grant, os.clock() end
+      if msg.case and msg.role == "mayor" then setCase(msg.case) end
+      if msg.caseClosed and msg.role == "mayor" then case = nil end
       if msg.visit == role and not walking then say(pick(VISITED[kind]), 3) end
     end
   end
@@ -752,7 +879,7 @@ local function aiTalk()
   if #roles < 2 then return false end
   -- Sometimes only two or three of them talk
   while #roles > 2 and math.random() < 0.4 do table.remove(roles, math.random(#roles)) end
-  local answer, problem = callBrain(brain, { roles = roles }, 35)
+  local answer, problem = callBrain(brain, { roles = roles, events = #happened > 0 and happened or nil }, 35)
   if not answer or type(answer.plan) ~= "table" or #answer.plan == 0 then
     log("AI talk: " .. tostring(problem or answer and answer.err))
     return false
@@ -1169,6 +1296,49 @@ local function visitSomeone()
   end
 end
 
+-- Bring something from the pickup chest to a player
+local function faceTo(target)
+  for d = 0, 3 do
+    if pos.x + DX[d] == target.x and pos.z + DZ[d] == target.z then face(d) return turtle.detect() end
+  end
+end
+
+local function bringOrder(d)
+  local function text(list) 
+    local me, what = d.player:gsub("[^%w_]", ""), d.what:gsub("[^%w ]", "")
+    return (pick(list):gsub("{me}", (me)):gsub("{what}", (what:sub(1, 50))))
+  end
+  local fine, slots = false, {}
+  if walkTo(d.front) and faceTo(d.chest) then
+    for slot = 1, 16 do
+      if turtle.getItemCount(slot) == 0 and #slots < 5 then
+        turtle.select(slot)
+        if not turtle.suck(64) then break end
+        slots[#slots + 1] = slot
+      end
+    end
+    if #slots > 0 then
+      local to = { x = d.to.x, y = d.to.y, z = d.to.z }
+      if math.abs(to.y - pos.y) <= 1 then to.y = pos.y end
+      fine = distance(pos, to) <= 1 or walkTo(to, true)
+      if fine then
+        for f = 0, 3 do if pos.x + DX[f] == to.x and pos.z + DZ[f] == to.z then face(f) end end
+      else
+        walkTo(d.front)
+        faceTo(d.chest)
+      end
+      say(text(fine and DELIVER or DELIVER_FAIL))
+      for _, slot in ipairs(slots) do
+        turtle.select(slot)
+        turtle.drop()
+      end
+      turtle.select(1)
+      if fine then sleep(3) end
+    end
+  end
+  broadcast({ delivered = d.number, fine = fine })
+end
+
 -- Stay close while a stranger is here
 local function guarding()
   for _, s in pairs(seen) do
@@ -1254,6 +1424,13 @@ local function walks()
         stopStranger(stranger, info)
       end, true, true)
       nextStroll = os.clock() + 20
+    elseif orders.deliver and fuel() > 60 then
+      local d = orders.deliver
+      orders.deliver = nil
+      trip(function()
+        writeFile(AWAY_FILE, "delivery")
+        bringOrder(d)
+      end, ROAM)
     elseif orders.refuel then
       orders.again = nil
       local asked = orders.asked
@@ -1327,10 +1504,20 @@ local function joinCrafted()
 end
 
 local function guardDuty()
-  if kind ~= "guard" then while true do sleep(3600) end end
+  local lastVisit = {}
   while true do
     local _, msg = rednet.receive(PROTOCOL .. "_players")
     if type(msg) == "table" and type(msg.players) == "table" then
+      for _, p in ipairs(msg.players) do -- everybody remembers who came by
+        if type(p) == "table" and type(p.name) == "string" and p.name:match("^[%w_]+$") and #p.name <= 20 then
+          if GOSSIP_ABOUT_PLAYERS and not memory.quiet[p.name] and os.clock() - (lastVisit[p.name] or -1000) > 900 then
+            note(p.name .. " came to visit the village" .. (p.friend and "" or " and Sarge was suspicious"))
+          end
+          lastVisit[p.name] = os.clock()
+        end
+      end
+    end
+    if kind == "guard" and type(msg) == "table" and type(msg.players) == "table" then
       local now, close = os.clock(), {}
       for _, p in ipairs(msg.players) do
         if type(p) == "table" and type(p.name) == "string" and p.name:match("^[%w_]+$") and #p.name <= 20 then
@@ -1387,6 +1574,10 @@ local function crafted()
     local server, name = joinCrafted()
     if server then log("On Crafted as " .. name) else sleep(60) end
     while server do
+      if #extraPosts > 0 then
+        request(server, { cmd = "post", text = table.remove(extraPosts, 1) })
+        sleep(1.5)
+      end
       if os.clock() >= nextPost then
         local reply = request(server, { cmd = "post", text = pick(posts, somePlayer()) })
         if reply.ok then
@@ -1405,6 +1596,10 @@ local function crafted()
         for _, post in ipairs(reply.posts) do
           if newest and post.id > newest and post.from ~= name then
             local byTurtle = turtles[post.from]
+            if not byTurtle and not memory.quiet[post.from] then
+              local text = tostring(post.text):gsub("[^\32-\126]", ""):sub(1, 80)
+              note(post.from .. " posted " .. (post.pic and "a photo " or "") .. "on Crafted" .. (text ~= "" and ": " .. text or ""))
+            end
             if math.random() < (byTurtle and 0.25 or 0.5) then
               sleep(3 + math.random() * 20)
               request(server, { cmd = "like", post = post.id })
@@ -1424,6 +1619,6 @@ end
 
 term.clear()
 term.setCursorPos(1, 1)
-print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v8")
+print(myName .. " (" .. role .. ") is awake, AI " .. (USE_AI and "on" or "off") .. ", v9")
 parallel.waitForAny(speaker, listenToPlayers, listenToBrain, listenToVillage, heartbeat,
   conversations, muttering, crafted, walks, thinking, fetchLines, guardDuty)
