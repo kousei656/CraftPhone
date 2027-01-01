@@ -29,11 +29,22 @@ local function openItem(item)
       for _, part in ipairs(phone.wrap(item.label, phone.width - 2)) do lines[#lines + 1] = { { 2, part, colours.yellow } } end
       lines[#lines + 1] = { { 2, item.count .. " in storage" } }
       lines[#lines + 1] = {}
+      lines[#lines + 1] = { { 2, "Amount", colours.lightGrey }, { 9, " - ", colours.white, function() wanted = math.max(1, math.floor(wanted / 2)) end, colours.grey },
+        { 13, tostring(wanted) }, { 19, " + ", colours.white, function() wanted = math.min(2048, wanted * 2) end, colours.grey } }
+      lines[#lines + 1] = {}
+      lines[#lines + 1] = line("Send to me", colours.lime, function()
+        local ok, err = ask({ send = item.name, count = wanted }, 20)
+        if not ok then return phone.notify(err) end
+        if ok.sent then
+          item.count = math.max(0, item.count - ok.sent)
+          phone.notify(ok.note and ok.sent .. " sent. " .. ok.note or ok.sent .. " sent!")
+        else
+          phone.notify("Crafting, then sending")
+        end
+      end)
       if item.craft then
-        lines[#lines + 1] = { { 2, "Craft", colours.lightGrey }, { 9, " - ", colours.white, function() wanted = math.max(1, math.floor(wanted / 2)) end, colours.grey },
-          { 13, tostring(wanted) }, { 19, " + ", colours.white, function() wanted = math.min(4096, wanted * 2) end, colours.grey } }
         lines[#lines + 1] = {}
-        lines[#lines + 1] = line("Start crafting", colours.lime, function()
+        lines[#lines + 1] = line("Craft into storage", colours.cyan, function()
           local ok, err = ask({ craft = item.name, count = wanted }, 10)
           phone.notify(ok and "Crafting " .. wanted or err)
         end)
